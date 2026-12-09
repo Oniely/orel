@@ -227,10 +227,14 @@ interface FkInputProps {
   onAdvance: (direction: 1 | -1) => void;
 }
 
+// Mirrors FK_OPTIONS_LIMIT in src-tauri/src/commands/fk_options.rs
+const FK_OPTIONS_LIMIT = 100;
+
 /** Text input with a searchable list of referenced keys; null stands for the NULL option */
 function FkInput({ fkCell, inputRef, initialValue, value, isNullable, onChange, onCommit, onCancel, onAdvance }: FkInputProps) {
   const listId = useId();
   const [active, setActive] = useState(-1);
+  const activeOptionRef = useRef<HTMLDivElement>(null);
   const [search, setSearch] = useState("");
   useEffect(() => {
     // The untouched cell value lists everything rather than just itself
@@ -241,6 +245,9 @@ function FkInput({ fkCell, inputRef, initialValue, value, isNullable, onChange, 
   const options: (FkOption | null)[] = isNullable ? [null, ...data] : data;
   const commitOption = (option: FkOption | null) => onCommit(option?.value ?? "");
   const commitCurrent = () => (active >= 0 && options[active] !== undefined ? commitOption(options[active]) : onCommit());
+  useEffect(() => {
+    activeOptionRef.current?.scrollIntoView({ block: "nearest" });
+  }, [active]);
 
   return (
     <>
@@ -284,6 +291,7 @@ function FkInput({ fkCell, inputRef, initialValue, value, isNullable, onChange, 
         {options.map((option, i) => (
           <div
             key={option?.value ?? ""}
+            ref={i === active ? activeOptionRef : undefined}
             id={`${listId}-${i}`}
             role="option"
             aria-selected={i === active}
@@ -301,6 +309,11 @@ function FkInput({ fkCell, inputRef, initialValue, value, isNullable, onChange, 
         {data.length === 0 && (
           <div className="px-3 py-[5px] text-xs text-muted">
             {isError ? "Couldn't load values" : isFetching ? "Loading…" : "No matches"}
+          </div>
+        )}
+        {data.length === FK_OPTIONS_LIMIT && (
+          <div className="px-3 py-[5px] text-xs text-muted border-t border-separator">
+            Showing first {FK_OPTIONS_LIMIT} results — refine your search
           </div>
         )}
       </div>

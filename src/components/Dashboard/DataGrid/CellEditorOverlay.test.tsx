@@ -175,6 +175,7 @@ describe("CellEditorOverlay", () => {
         const search = String((args as { search: string }).search).toLowerCase();
         return users.filter((u) => `${u.value} ${u.label}`.toLowerCase().includes(search));
       });
+      Element.prototype.scrollIntoView = vi.fn();
     });
 
     it("lists referenced keys with labels and stages the picked one", async () => {
