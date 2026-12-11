@@ -77,4 +77,16 @@ describe("ConnectionList drag reorder", () => {
     expect(order()).toEqual(["a", "b", "c"]);
     expect(mutate).not.toHaveBeenCalled();
   });
+
+  it("keeps the dragged row inside the list when dragged past either end", () => {
+    render(<ConnectionList onEdit={vi.fn()} onDelete={vi.fn()} />);
+    const row = () => document.querySelector<HTMLElement>('[data-connection-id="c"]')!;
+    fireEvent.pointerDown(document.querySelector('[aria-label="Reorder c"]')!, { button: 0, clientY: 180 });
+    act(() => void fireEvent.pointerMove(document, { clientY: 5000 }));
+    expect(row().style.transform).toBe("translateY(0px)");
+    act(() => void fireEvent.pointerMove(document, { clientY: -5000 }));
+    expect(order()).toEqual(["c", "a", "b"]);
+    expect(row().style.transform).toBe("translateY(0px)");
+    fireEvent.pointerUp(document);
+  });
 });
