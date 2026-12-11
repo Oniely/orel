@@ -49,7 +49,6 @@ export function ConnectionList({
       const list = listRef.current;
       if (!drag || !list) return;
 
-      const offset = event.clientY - drag.anchorY;
       // Rows are laid out vertically, so feed top/height into the shared 1-D slot math.
       const slots = Array.from(list.querySelectorAll<HTMLElement>("[data-connection-id]")).map((el) => ({
         id: el.dataset.connectionId!,
@@ -58,6 +57,14 @@ export function ConnectionList({
       }));
       const draggedSlot = slots.find((slot) => slot.id === drag.id);
       if (!draggedSlot) return;
+
+      // Keep the dragged row inside the list so it can't grow the scroll area forever.
+      const first = slots[0];
+      const last = slots[slots.length - 1];
+      const offset = Math.min(
+        Math.max(event.clientY - drag.anchorY, first.left - draggedSlot.left),
+        last.left + last.width - draggedSlot.left - draggedSlot.width,
+      );
 
       const targetId = computeDragReorderTarget(slots, drag.id, draggedSlot.left + draggedSlot.width / 2 + offset);
       if (targetId) setSavedConnections(moveConnection(connectionsRef.current, drag.id, targetId));
