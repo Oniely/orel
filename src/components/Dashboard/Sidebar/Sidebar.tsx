@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { KeyboardEvent, MouseEvent } from "react";
 import { SIDEBAR_PAD } from "../shared/constants";
 import { ResizeHandle } from "../shared/ResizeHandle";
@@ -42,6 +42,16 @@ export function Sidebar() {
   });
   const [menu, setMenu] = useState<{ x: number; y: number; targets: string[] } | null>(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const listRef = useRef<HTMLDivElement>(null);
+
+  // Reveal the open table in the list, e.g. after opening it from a tab or the editor.
+  useEffect(() => {
+    const list = listRef.current;
+    if (!activeTableName || isLoading || !list) return;
+    Array.from(list.querySelectorAll<HTMLElement>("[data-sidebar-item]"))
+      .find((el) => el.dataset.sidebarItem === activeTableName)
+      ?.scrollIntoView({ block: "nearest" });
+  }, [activeTableName, isLoading]);
 
   const visibleTables = error ? [] : tables;
   const filtered = visibleTables.filter((t) => t.name.toLowerCase().includes(search.toLowerCase()));
@@ -127,6 +137,7 @@ export function Sidebar() {
 
       {/* Table list */}
       <div
+        ref={listRef}
         className="flex-1 overflow-y-auto px-2 py-2 scrollbar-hide"
         onKeyDownCapture={handleListKeyDown}
         onContextMenu={handleListContextMenu}
@@ -147,6 +158,7 @@ export function Sidebar() {
             <Button
               key={t.name}
               data-table-name={t.name}
+              data-sidebar-item={t.name}
               onClick={(e) => handleTableClick(e, t.name)}
               className="flex items-center text-left gap-2.5 w-full h-[34px] px-2.5 mb-0.5"
               style={{
@@ -184,6 +196,7 @@ export function Sidebar() {
             {viewList.map((t) => (
               <Button
                 key={t.name}
+                data-sidebar-item={t.name}
                 onClick={() => commands.openTable(t.name)}
                 className="flex items-center gap-2.5 w-full h-[34px] px-2.5 text-left mb-[1px]"
               >
