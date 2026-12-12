@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { ArrowCounterClockwiseIcon, TrashIcon } from "@phosphor-icons/react";
+import { ArrowCounterClockwiseIcon, ArrowLineUpIcon, TrashIcon } from "@phosphor-icons/react";
 
 interface TableContextMenuProps {
   x: number;
@@ -7,12 +7,22 @@ interface TableContextMenuProps {
   count: number;
   /** All targeted tables are already staged, so offer to unstage instead */
   isStaged: boolean;
+  onExport: () => void;
   onStageDelete: () => void;
   onUndoDelete: () => void;
   onClose: () => void;
 }
 
-export function TableContextMenu({ x, y, count, isStaged, onStageDelete, onUndoDelete, onClose }: TableContextMenuProps) {
+export function TableContextMenu({
+  x,
+  y,
+  count,
+  isStaged,
+  onExport,
+  onStageDelete,
+  onUndoDelete,
+  onClose,
+}: TableContextMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -38,6 +48,13 @@ export function TableContextMenu({ x, y, count, isStaged, onStageDelete, onUndoD
       style={{ top: y, left: x, position: "fixed", zIndex: 9999 }}
       className="min-w-40 rounded-lg border border-separator bg-surface shadow-xl py-1 overflow-hidden"
     >
+      <button
+        onClick={onExport}
+        className="w-full flex items-center gap-2.5 px-3 py-[7px] text-xs text-foreground hover:bg-surface-secondary transition-colors"
+      >
+        <ArrowLineUpIcon size={12} className="text-muted shrink-0" />
+        Export {label}…
+      </button>
       {isStaged ? (
         <button
           onClick={onUndoDelete}
