@@ -66,6 +66,23 @@ fn views_follow_the_views_they_select_from() {
     assert!(ordered[0].contains("spend_totals AS SELECT 1"));
 }
 
+// ── Table selection ──────────────────────────────────────────────────────────
+
+#[test]
+fn select_tables_keeps_listing_order_and_flags_a_full_selection() {
+    let all = strings(&["a", "b", "c"]);
+    assert_eq!(select_tables(all.clone(), None).unwrap(), (all.clone(), true));
+    assert_eq!(select_tables(all.clone(), Some(&strings(&["c", "a"]))).unwrap(), (strings(&["a", "c"]), false));
+    assert_eq!(select_tables(all.clone(), Some(&strings(&["c", "b", "a"]))).unwrap(), (all, true));
+}
+
+#[test]
+fn select_tables_rejects_empty_and_unknown_selections() {
+    let all = strings(&["a", "b"]);
+    assert_eq!(select_tables(all.clone(), Some(&[])).unwrap_err(), "Select at least one table to export.");
+    assert_eq!(select_tables(all, Some(&strings(&["a", "zz"]))).unwrap_err(), "Table \"zz\" doesn't exist in this database.");
+}
+
 // ── Import helpers ───────────────────────────────────────────────────────────
 
 #[test]
@@ -117,7 +134,7 @@ async fn sqlite_round_trip_keeps_schema_data_and_views() {
     ]).await;
 
     let path = dump_path("sqlite-round-trip");
-    let summary = export_dump(&db, &path).await.unwrap();
+    let summary = export_dump(&db, &path, None).await.unwrap();
     assert_eq!((summary.tables_exported, summary.views_exported, summary.rows_exported), (2, 1, 4));
     let dump = std::fs::read_to_string(&path).unwrap();
     assert!(dump.find("CREATE TABLE users").unwrap() < dump.find("CREATE TABLE orders").unwrap());
@@ -156,9 +173,42 @@ async fn sqlite_circular_foreign_keys_fail_without_writing_a_file() {
     ]).await;
 
     let path = dump_path("sqlite-cycle");
-    let err = export_dump(&db, &path).await.unwrap_err();
+    let err = export_dump(&db, &path, None).await.unwrap_err();
     assert!(err.contains("between tables 'customers' and 'orders'"), "{err}");
     assert!(err.contains("SQLite does not support adding foreign key constraints"));
+    assert!(!std::path::Path::new(&path).exists());
+}
+
+#[tokio::test]
+async fn sqlite_exports_only_the_selected_tables() {
+    let (db, _pool) = sqlite_memory().await;
+    run_all(&db, &[
+        "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)",
+        "CREATE TABLE orders (id INTEGER PRIMARY KEY, user_id INTEGER REFERENCES users(id))",
+        "CREATE TABLE order_items (id INTEGER PRIMARY KEY, order_id INTEGER REFERENCES orders(id))",
+        "CREATE VIEW user_orders AS SELECT u.name, o.id FROM users u JOIN orders o ON o.user_id = u.id",
+        "INSERT INTO users (id, name) VALUES (1, 'a')",
+        "INSERT INTO orders (id, user_id) VALUES (1, 1), (2, 1)",
+        "INSERT INTO order_items (id, order_id) VALUES (1, 2)",
+    ]).await;
+
+    let path = dump_path("sqlite-subset");
+    let summary = export_dump(&db, &path, Some(&strings(&["order_items", "orders"]))).await.unwrap();
+    assert_eq!((summary.tables_exported, summary.views_exported, summary.rows_exported), (2, 0, 3));
+    let dump = std::fs::read_to_string(&path).unwrap();
+    assert!(!dump.contains("CREATE TABLE users") && !dump.contains("INSERT INTO \"users\""), "{dump}");
+    assert!(!dump.contains("CREATE VIEW"), "{dump}");
+    // Parents first still holds within the selection
+    assert!(dump.find("CREATE TABLE orders").unwrap() < dump.find("CREATE TABLE order_items").unwrap());
+    // SQLite's foreign keys live in CREATE TABLE, so the one to users stays as written
+    assert!(dump.contains("REFERENCES users(id)"));
+
+    let summary = export_dump(&db, &path, Some(&strings(&["users", "orders", "order_items"]))).await.unwrap();
+    assert_eq!((summary.tables_exported, summary.views_exported), (3, 1));
+    std::fs::remove_file(&path).unwrap();
+
+    let err = export_dump(&db, &path, Some(&[])).await.unwrap_err();
+    assert_eq!(err, "Select at least one table to export.");
     assert!(!std::path::Path::new(&path).exists());
 }
 
@@ -280,7 +330,7 @@ async fn postgres_round_trip_with_circular_foreign_keys() {
     ]).await;
 
     let path = dump_path("postgres-round-trip");
-    let summary = export_dump(&source, &path).await.unwrap();
+    let summary = export_dump(&source, &path, None).await.unwrap();
     assert_eq!((summary.tables_exported, summary.views_exported, summary.rows_exported), (2, 1, 4));
 
     let (target, target_pool) = pg_database(&admin, &base, "target_db").await;
@@ -311,7 +361,7 @@ async fn postgres_round_trip_with_enum_type() {
     ]).await;
 
     let path = dump_path("postgres-enum-round-trip");
-    export_dump(&source, &path).await.unwrap();
+    export_dump(&source, &path, None).await.unwrap();
     let dump = std::fs::read_to_string(&path).unwrap();
     assert!(
         dump.contains("CREATE TYPE \"account_status\" AS ENUM ('active', 'archived', 'needs attention')"),
@@ -328,6 +378,41 @@ async fn postgres_round_trip_with_enum_type() {
         sqlx::query_as("SELECT name, status::text FROM accounts ORDER BY id").fetch_all(&source_pool).await.unwrap();
     assert_eq!(rows, source_rows);
     assert_eq!(rows, vec![("Checking".to_string(), "active".to_string()), ("Old savings".to_string(), "archived".to_string())]);
+    std::fs::remove_file(&path).unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires Docker"]
+async fn postgres_exports_only_the_selected_tables() {
+    let (_container, admin, base) = start_pg().await;
+    let (source, _source_pool) = pg_database(&admin, &base, "subset_source_db").await;
+    run_all(&source, &[
+        "CREATE TYPE mood AS ENUM ('happy', 'sad')",
+        "CREATE TYPE order_status AS ENUM ('open', 'shipped')",
+        "CREATE TABLE users (id SERIAL PRIMARY KEY, mood mood)",
+        "CREATE TABLE orders (id SERIAL PRIMARY KEY, user_id integer REFERENCES users(id), history order_status[])",
+        "CREATE TABLE order_items (id SERIAL PRIMARY KEY, order_id integer REFERENCES orders(id))",
+        "CREATE VIEW user_orders AS SELECT u.id, o.id AS order_id FROM users u JOIN orders o ON o.user_id = u.id",
+        "INSERT INTO users (mood) VALUES ('happy')",
+        "INSERT INTO orders (user_id, history) VALUES (1, ARRAY['open', 'shipped']::order_status[]), (1, NULL)",
+        "INSERT INTO order_items (order_id) VALUES (2)",
+    ]).await;
+
+    let path = dump_path("postgres-subset");
+    let summary = export_dump(&source, &path, Some(&strings(&["orders", "order_items"]))).await.unwrap();
+    assert_eq!((summary.tables_exported, summary.views_exported, summary.rows_exported), (2, 0, 3));
+    let dump = std::fs::read_to_string(&path).unwrap();
+    assert!(!dump.contains("CREATE TABLE \"users\"") && !dump.contains("INSERT INTO \"users\""), "{dump}");
+    assert!(!dump.contains("REFERENCES \"users\""), "{dump}");
+    assert!(dump.contains("REFERENCES \"orders\""), "{dump}");
+    assert!(dump.contains("CREATE TYPE \"order_status\"") && !dump.contains("CREATE TYPE \"mood\""), "{dump}");
+    assert!(!dump.contains("CREATE VIEW"), "{dump}");
+
+    let (target, target_pool) = pg_database(&admin, &base, "subset_target_db").await;
+    let imported = import_dump(&target, &path, |_| {}).await.unwrap();
+    assert_eq!(imported.statements_failed, 0, "{:?}", imported.errors.iter().map(|e| &e.message).collect::<Vec<_>>());
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM order_items").fetch_one(&target_pool).await.unwrap();
+    assert_eq!(count, 1);
     std::fs::remove_file(&path).unwrap();
 }
 
@@ -407,7 +492,7 @@ async fn mysql_round_trip_with_circular_foreign_keys() {
     ]).await;
 
     let path = dump_path("mysql-round-trip");
-    let summary = export_dump(&source, &path).await.unwrap();
+    let summary = export_dump(&source, &path, None).await.unwrap();
     assert_eq!((summary.tables_exported, summary.views_exported, summary.rows_exported), (2, 1, 4));
 
     let (target, target_pool) = mysql_database(&host, port, "restored").await;
@@ -418,6 +503,42 @@ async fn mysql_round_trip_with_circular_foreign_keys() {
     target.execute("INSERT INTO users (email) VALUES ('c@z.io')").await.unwrap();
     let id: i32 = sqlx::query_scalar("SELECT MAX(id) FROM users").fetch_one(&target_pool).await.unwrap();
     assert_eq!(id, 3);
+    std::fs::remove_file(&path).unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires Docker"]
+async fn mysql_exports_only_the_selected_tables() {
+    let container = Mysql::default().start().await.unwrap();
+    let port = container.get_host_port_ipv4(3306).await.unwrap();
+    let host = container.get_host().await.unwrap().to_string();
+    let (source, _source_pool) = mysql_database(&host, port, "test").await;
+    run_all(&source, &[
+        "CREATE DATABASE restored",
+        "CREATE TABLE users (id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(20))",
+        "CREATE TABLE orders (id INT AUTO_INCREMENT PRIMARY KEY, user_id INT, \
+         CONSTRAINT orders_user_fk FOREIGN KEY (user_id) REFERENCES users (id))",
+        "CREATE TABLE order_items (id INT AUTO_INCREMENT PRIMARY KEY, order_id INT, \
+         CONSTRAINT items_order_fk FOREIGN KEY (order_id) REFERENCES orders (id))",
+        "CREATE VIEW user_orders AS SELECT u.id, o.id AS order_id FROM users u JOIN orders o ON o.user_id = u.id",
+        "INSERT INTO users (name) VALUES ('a')",
+        "INSERT INTO orders (user_id) VALUES (1), (1)",
+        "INSERT INTO order_items (order_id) VALUES (2)",
+    ]).await;
+
+    let path = dump_path("mysql-subset");
+    let summary = export_dump(&source, &path, Some(&strings(&["orders", "order_items"]))).await.unwrap();
+    assert_eq!((summary.tables_exported, summary.views_exported, summary.rows_exported), (2, 0, 3));
+    let dump = std::fs::read_to_string(&path).unwrap();
+    assert!(!dump.contains("CREATE TABLE `users`") && !dump.contains("INSERT INTO `users`"), "{dump}");
+    assert!(!dump.contains("REFERENCES `users`") && dump.contains("REFERENCES `orders`"), "{dump}");
+    assert!(!dump.contains("CREATE VIEW"), "{dump}");
+
+    let (target, target_pool) = mysql_database(&host, port, "restored").await;
+    let imported = import_dump(&target, &path, |_| {}).await.unwrap();
+    assert_eq!(imported.statements_failed, 0, "{:?}", imported.errors.iter().map(|e| &e.message).collect::<Vec<_>>());
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM order_items").fetch_one(&target_pool).await.unwrap();
+    assert_eq!(count, 1);
     std::fs::remove_file(&path).unwrap();
 }
 

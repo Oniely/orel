@@ -85,6 +85,7 @@ pub async fn export_database_dump(
     connection_id: String,
     database: Option<String>,
     file_path: String,
+    tables: Option<Vec<String>>,
     state: tauri::State<'_, AppState>,
 ) -> Result<ExportSummary, String> {
     let pool = {
@@ -109,7 +110,7 @@ pub async fn export_database_dump(
         }
     }
 
-    export_dump(&pool, &file_path).await
+    export_dump(&pool, &file_path, tables.as_deref()).await
 }
 
 /// Writes CREATE TYPE statements for Postgres enums, then CREATE TABLE
@@ -120,23 +121,35 @@ pub async fn export_database_dump(
 /// instead, and a cycle fails the export before the file is created.
 /// Triggers, routines, and non-enum Postgres types/extensions are not
 /// exported.
-pub(crate) async fn export_dump(pool: &DbPool, file_path: &str) -> Result<ExportSummary, String> {
+/// With `only`, just those tables are written, with the foreign keys between
+/// them and the enums they use; views only when every table is selected.
+/// SQLite keeps its inline foreign keys, even to tables left out.
+pub(crate) async fn export_dump(
+    pool: &DbPool,
+    file_path: &str,
+    only: Option<&[String]>,
+) -> Result<ExportSummary, String> {
     let dialect = pool.dialect();
     let (tables, views): (Vec<_>, Vec<_>) = fetch_tables(pool)
         .await?
         .into_iter()
         .partition(|t| t.table_type == "table");
-    let tables: Vec<String> = tables.into_iter().map(|t| t.name).collect();
+    let (tables, every_table) = select_tables(tables.into_iter().map(|t| t.name).collect(), only)?;
+    let views = if every_table { views } else { vec![] };
 
     let type_statements = match pool {
-        DbPool::Postgres(pg) => postgres::enum_type_statements(pg).await?,
+        DbPool::Postgres(pg) => postgres::enum_type_statements(pg, only).await?,
         DbPool::MySql(_) | DbPool::Sqlite(_) => vec![],
     };
 
     let mut foreign_keys = Vec::with_capacity(tables.len());
     let mut dumps = Vec::with_capacity(tables.len());
     for table in &tables {
-        foreign_keys.push(fetch_foreign_keys(pool, table).await?);
+        let mut keys = fetch_foreign_keys(pool, table).await?;
+        if !every_table {
+            keys.retain(|fk| tables.contains(&fk.referenced_table));
+        }
+        foreign_keys.push(keys);
         dumps.push(table_dump(pool, table).await?);
     }
 
@@ -173,6 +186,19 @@ pub(crate) async fn export_dump(pool: &DbPool, file_path: &str) -> Result<Export
             Err(e)
         }
     }
+}
+
+/// The selected tables in listing order, and whether that's every table.
+fn select_tables(all: Vec<String>, only: Option<&[String]>) -> Result<(Vec<String>, bool), String> {
+    let Some(only) = only else { return Ok((all, true)) };
+    if only.is_empty() {
+        return Err("Select at least one table to export.".to_string());
+    }
+    if let Some(missing) = only.iter().find(|t| !all.contains(t)) {
+        return Err(format!("Table \"{missing}\" doesn't exist in this database."));
+    }
+    let every_table = all.iter().all(|t| only.contains(t));
+    Ok((all.into_iter().filter(|t| only.contains(t)).collect(), every_table))
 }
 
 async fn table_dump(pool: &DbPool, table: &str) -> Result<TableDump, String> {
