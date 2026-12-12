@@ -4,10 +4,10 @@ import { useState } from "react";
 import type { ExportSummary, ImportError, ImportProgress, ImportSummary } from "../types/dump";
 import { getErrorMessage } from "../lib/error";
 
-// Write the whole database to a .sql file
+// Write the database to a .sql file; `tables` limits it to those tables
 export function useExportDump() {
   return useMutation({
-    mutationFn: (input: { connectionId: string; database: string | null; filePath: string }) =>
+    mutationFn: (input: { connectionId: string; database: string | null; filePath: string; tables?: string[] }) =>
       invoke<ExportSummary>("export_database_dump", input),
   });
 }
