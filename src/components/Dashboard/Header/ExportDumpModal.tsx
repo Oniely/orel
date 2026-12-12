@@ -1,7 +1,9 @@
-import { Button, Modal, Spinner } from "@heroui/react";
+import { Button, Checkbox, Modal, SearchField, Spinner } from "@heroui/react";
 import { CheckCircleIcon, WarningCircleIcon } from "@phosphor-icons/react";
 import { save } from "@tauri-apps/plugin-dialog";
+import { useState } from "react";
 import { useExportDump } from "../../../hooks/useDump";
+import { useListTables } from "../../../hooks/useTables";
 import { useDashboardContext } from "../../../hooks/dashboard/useDashboardContext";
 import { getErrorMessage } from "../../../lib/error";
 
@@ -10,6 +12,8 @@ import { getErrorMessage } from "../../../lib/error";
 interface ExportDumpModalProps {
   isOpen: boolean;
   onClose: () => void;
+  /** Tables checked when the modal opens; every table when omitted */
+  initialSelection?: string[];
 }
 
 // Characters illegal (or awkward) in Windows/macOS filenames
@@ -21,9 +25,16 @@ function isoDate(): string {
   return new Date().toISOString().slice(0, 10); // YYYY-MM-DD, sorts correctly too
 }
 
-export function ExportDumpModal({ isOpen, onClose }: ExportDumpModalProps) {
+export function ExportDumpModal({ isOpen, onClose, initialSelection }: ExportDumpModalProps) {
   const { connection, connectionId, activeDatabase } = useDashboardContext();
   const exportDump = useExportDump();
+  const { data: tableInfos = [] } = useListTables(connectionId, activeDatabase);
+  const tables = tableInfos.filter((t) => t.tableType === "table").map((t) => t.name);
+  // null until the user changes the selection, so the initial one follows the loaded table list
+  const [picked, setPicked] = useState<string[] | null>(null);
+  const [search, setSearch] = useState("");
+  const checked = (picked ?? initialSelection ?? tables).filter((name) => tables.includes(name));
+  const visible = tables.filter((name) => name.toLowerCase().includes(search.trim().toLowerCase()));
   // The mutation's status is the modal's state: idle → pending → success | error
   const exporting = exportDump.isPending;
   const name = activeDatabase ?? connection?.config.name ?? "database";
@@ -31,8 +42,16 @@ export function ExportDumpModal({ isOpen, onClose }: ExportDumpModalProps) {
   const handleClose = () => {
     if (exporting) return;
     exportDump.reset();
+    setPicked(null);
+    setSearch("");
     onClose();
   };
+
+  const toggle = (table: string, isSelected: boolean) =>
+    setPicked(isSelected ? [...checked, table] : checked.filter((n) => n !== table));
+  // Select all / none act on the tables the search shows
+  const selectVisible = (isSelected: boolean) =>
+    setPicked(isSelected ? [...new Set([...checked, ...visible])] : checked.filter((n) => !visible.includes(n)));
 
   const handleConfirm = async () => {
     if (!connectionId) return;
@@ -54,6 +73,8 @@ export function ExportDumpModal({ isOpen, onClose }: ExportDumpModalProps) {
       // SQLite has no database name to check against
       database: connection?.config.type === "sqlite" ? null : activeDatabase,
       filePath,
+      // Leaving `tables` out exports everything, views included
+      tables: checked.length === tables.length ? undefined : checked,
     });
   };
 
@@ -90,11 +111,53 @@ export function ExportDumpModal({ isOpen, onClose }: ExportDumpModalProps) {
 
               <Modal.Body style={{ marginTop: 0 }} className="flex flex-col gap-2 pb-5 px-1 text-sm">
                 {exportDump.status === "idle" && (
-                  <p>
-                    Export <span className="font-mono font-medium" style={{ color: "var(--accent)" }}>{name}</span> on{" "}
-                    <span className="font-medium" style={{ color: "var(--accent)" }}>{connection?.config.name}</span> to a
-                    SQL file?
-                  </p>
+                  <>
+                    <p>
+                      Export <span className="font-mono font-medium" style={{ color: "var(--accent)" }}>{name}</span> on{" "}
+                      <span className="font-medium" style={{ color: "var(--accent)" }}>{connection?.config.name}</span> to
+                      a SQL file?
+                    </p>
+                    <div className="flex items-center gap-2">
+                      <SearchField
+                        aria-label="Search tables"
+                        value={search}
+                        onChange={setSearch}
+                        className="flex-1"
+                        variant="secondary"
+                      >
+                        <SearchField.Group>
+                          <SearchField.SearchIcon />
+                          <SearchField.Input placeholder="Search tables…" />
+                          <SearchField.ClearButton className="-ml-4" />
+                        </SearchField.Group>
+                      </SearchField>
+                      <Button variant="tertiary" onPress={() => selectVisible(true)}>
+                        All
+                      </Button>
+                      <Button variant="tertiary" onPress={() => selectVisible(false)}>
+                        None
+                      </Button>
+                    </div>
+                    <div className="flex max-h-64 flex-col gap-1 overflow-y-auto rounded-lg border border-separator p-2">
+                      {visible.map((table) => (
+                        <Checkbox
+                          key={table}
+                          isSelected={checked.includes(table)}
+                          onChange={(isSelected) => toggle(table, isSelected)}
+                        >
+                          <Checkbox.Control>
+                            <Checkbox.Indicator />
+                          </Checkbox.Control>
+                          <Checkbox.Content className="font-mono text-xs">{table}</Checkbox.Content>
+                        </Checkbox>
+                      ))}
+                      {visible.length === 0 && <span className="py-2 text-center text-xs text-muted">No tables</span>}
+                    </div>
+                    <span className="text-xs text-muted">
+                      {checked.length} of {tables.length} tables selected
+                      {checked.length > 0 && checked.length < tables.length && "; views are only exported with every table"}
+                    </span>
+                  </>
                 )}
 
                 {exportDump.status === "pending" && (
@@ -131,7 +194,7 @@ export function ExportDumpModal({ isOpen, onClose }: ExportDumpModalProps) {
                     <Button autoFocus variant="outline" onPress={handleClose}>
                       Cancel
                     </Button>
-                    <Button variant="primary" onPress={handleConfirm}>
+                    <Button variant="primary" isDisabled={checked.length === 0} onPress={handleConfirm}>
                       Export
                     </Button>
                   </>
