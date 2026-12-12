@@ -13,6 +13,7 @@ import { useDashboardStore, useDashboardStoreApi } from "../../../stores/dashboa
 import { useDashboardCommands } from "../../../hooks/dashboard/useDashboardCommands";
 import { useDashboardContext } from "../../../hooks/dashboard/useDashboardContext";
 import { ConfirmDeleteDialog } from "../../shared/ConfirmDeleteDialog";
+import { ExportDumpModal } from "../Header/ExportDumpModal";
 import { TableContextMenu } from "./TableContextMenu";
 import { nextTableSelection, type TableSelection } from "./tableSelection";
 
@@ -42,6 +43,8 @@ export function Sidebar() {
   });
   const [menu, setMenu] = useState<{ x: number; y: number; targets: string[] } | null>(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
+  // Tables to pre-check in the export modal; null while it's closed
+  const [exportTargets, setExportTargets] = useState<string[] | null>(null);
 
   const visibleTables = error ? [] : tables;
   const filtered = visibleTables.filter((t) => t.name.toLowerCase().includes(search.toLowerCase()));
@@ -233,6 +236,10 @@ export function Sidebar() {
           y={menu.y}
           count={menu.targets.length}
           isStaged={menu.targets.every((name) => staged.includes(name))}
+          onExport={() => {
+            setExportTargets(menu.targets);
+            setMenu(null);
+          }}
           onStageDelete={() => {
             stage(menu.targets);
             setMenu(null);
@@ -265,6 +272,10 @@ export function Sidebar() {
         ))}{" "}
         and all of {staged.length === 1 ? "its" : "their"} data. This action cannot be undone.
       </ConfirmDeleteDialog>
+
+      {exportTargets && (
+        <ExportDumpModal isOpen initialSelection={exportTargets} onClose={() => setExportTargets(null)} />
+      )}
     </div>
   );
 }
