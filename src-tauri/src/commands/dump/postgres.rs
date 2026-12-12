@@ -17,17 +17,28 @@ pub(super) async fn current_database(pool: &sqlx::PgPool) -> Result<String, Stri
 /// schema, so columns typed with a custom enum (e.g. a Drizzle `pgEnum`)
 /// round-trip. Must run before any CREATE TABLE that references one.
 /// Other user-defined types (domains, composite, range) still aren't
-/// exported — a known limitation.
-pub(super) async fn enum_type_statements(pool: &sqlx::PgPool) -> Result<Vec<String>, String> {
+/// exported — a known limitation. With `tables`, only enums their columns use.
+pub(super) async fn enum_type_statements(
+    pool: &sqlx::PgPool,
+    tables: Option<&[String]>,
+) -> Result<Vec<String>, String> {
     let rows: Vec<(String, Vec<String>)> = sqlx::query_as(
         "SELECT t.typname, array_agg(e.enumlabel ORDER BY e.enumsortorder) \
          FROM pg_catalog.pg_type t \
          JOIN pg_catalog.pg_enum e ON e.enumtypid = t.oid \
          JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace \
          WHERE n.nspname = 'public' \
+            AND ($1::text[] IS NULL OR EXISTS ( \
+                SELECT 1 FROM pg_catalog.pg_attribute a \
+                JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
+                JOIN pg_catalog.pg_namespace cn ON cn.oid = c.relnamespace \
+                WHERE cn.nspname = 'public' AND c.relname::text = ANY($1) \
+                    AND a.atttypid IN (t.oid, t.typarray) AND NOT a.attisdropped \
+            )) \
          GROUP BY t.typname \
          ORDER BY t.typname",
     )
+    .bind(tables)
     .fetch_all(pool)
     .await
     .map_err(|e| e.to_string())?;
